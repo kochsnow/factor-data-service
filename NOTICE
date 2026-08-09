@@ -1,0 +1,7 @@
+Factor Data Service
+Copyright 2026 Factor Data Service contributors
+
+This product depends on third-party open-source packages, including FastAPI,
+CCXT, clickhouse-connect, Pydantic, Uvicorn, and pandas. Their respective
+licenses and notices remain the property of their copyright holders.
+
