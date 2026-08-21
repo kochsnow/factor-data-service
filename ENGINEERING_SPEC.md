@@ -68,7 +68,7 @@ open-source/factor-data-service/
 健康检查：
 
 ```bash
-curl http://localhost:8000/health
+curl http://localhost:18000/health
 ```
 
 ```json
@@ -78,7 +78,7 @@ curl http://localhost:8000/health
 OHLCV（已验证基线是 Binance、`BTC/USDT`、`1h`）：
 
 ```bash
-curl -X POST http://localhost:8000/api/v1/data/collect/ohlcv \
+curl -X POST http://localhost:18000/api/v1/data/collect/ohlcv \
   -H 'Content-Type: application/json' \
   -d '{"symbol":"BTC/USDT","timeframe":"1h","days_back":1,"exchange":"binance"}'
 ```
@@ -86,7 +86,7 @@ curl -X POST http://localhost:8000/api/v1/data/collect/ohlcv \
 Ticker：
 
 ```bash
-curl -X POST http://localhost:8000/api/v1/data/collect/ticker \
+curl -X POST http://localhost:18000/api/v1/data/collect/ticker \
   -H 'Content-Type: application/json' \
   -d '{"symbol":"ETH/USDT","exchange":"binance"}'
 ```
@@ -94,7 +94,7 @@ curl -X POST http://localhost:8000/api/v1/data/collect/ticker \
 Order book：
 
 ```bash
-curl -X POST http://localhost:8000/api/v1/data/collect/orderbook \
+curl -X POST http://localhost:18000/api/v1/data/collect/orderbook \
   -H 'Content-Type: application/json' \
   -d '{"symbol":"SOL/USDT","limit":20,"exchange":"binance"}'
 ```
@@ -102,7 +102,7 @@ curl -X POST http://localhost:8000/api/v1/data/collect/orderbook \
 Derivatives：
 
 ```bash
-curl -X POST http://localhost:8000/api/v1/data/collect/derivatives \
+curl -X POST http://localhost:18000/api/v1/data/collect/derivatives \
   -H 'Content-Type: application/json' \
   -d '{"symbol":"BTC/USDT:USDT","exchange":"binance"}'
 ```

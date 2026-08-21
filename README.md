@@ -32,7 +32,7 @@ Requirements:
 ```bash
 cp .env.example .env
 docker compose up --build -d
-curl http://localhost:8000/health
+curl http://localhost:18000/health
 ```
 
 The services bind to `127.0.0.1` by default. Do not expose this preview API directly to the internet: it has no authentication or request-level authorization.
@@ -40,7 +40,7 @@ The services bind to `127.0.0.1` by default. Do not expose this preview API dire
 Example OHLCV request:
 
 ```bash
-curl -X POST http://localhost:8000/api/v1/data/collect/ohlcv \
+curl -X POST http://localhost:18000/api/v1/data/collect/ohlcv \
   -H 'Content-Type: application/json' \
   -d '{"symbol":"BTC/USDT","timeframe":"1h","days_back":1,"exchange":"binance"}'
 ```
