@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-api_url="${DATA_SERVICE_URL:-http://localhost:8000}"
+api_url="${DATA_SERVICE_URL:-http://localhost:18000}"
 
 curl -fsS "${api_url}/health"
 

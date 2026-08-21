@@ -1,10 +1,16 @@
 import os
 from typing import Any, Dict, Optional
 
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        case_sensitive=True,
+        extra="ignore",
+    )
+
     APP_NAME: str = "data-service"
     API_PREFIX: str = os.getenv("DATA_SERVICE_API_PREFIX", "/api/v1")
 
@@ -26,11 +32,6 @@ class Settings(BaseSettings):
         "yes",
     }
     CEX_TIMEOUT_MS: int = int(os.getenv("CEX_TIMEOUT_MS", "30000"))
-
-    class Config:
-        env_file = ".env"
-        case_sensitive = True
-
 
 settings = Settings()
 
@@ -54,12 +55,17 @@ def get_ccxt_config(exchange_name: str) -> Dict[str, Any]:
     api_key = os.getenv(f"{prefix}_API_KEY", "")
     api_secret = os.getenv(f"{prefix}_API_SECRET", "")
     passphrase = os.getenv(f"{prefix}_PASSPHRASE", "")
+    proxy = os.getenv("CEX_HTTPS_PROXY", "").strip()
 
     cfg: Dict[str, Any] = {
         "enableRateLimit": settings.CEX_ENABLE_RATE_LIMIT,
         "timeout": settings.CEX_TIMEOUT_MS,
     }
 
+    if proxy:
+        # CCXT disables requests' proxy environment lookup; configure its
+        # explicit HTTPS proxy option for exchange API calls.
+        cfg["httpsProxy"] = proxy
     if api_key:
         cfg["apiKey"] = api_key
     if api_secret:

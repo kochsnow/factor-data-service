@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.main import app, health
+from app import config
 from app.routers import derivatives, ohlcv, orderbook, ticker
 
 
@@ -30,6 +31,15 @@ class FakeCollector:
 
 def test_health_contract():
     assert health() == {"status": "ok", "service": "data-service"}
+
+
+def test_ccxt_proxy_uses_https_proxy_setting(monkeypatch):
+    monkeypatch.setenv("CEX_HTTPS_PROXY", "http://host.docker.internal:7890")
+
+    ccxt_config = config.get_ccxt_config("binance")
+
+    assert ccxt_config["httpsProxy"] == "http://host.docker.internal:7890"
+    assert "proxy" not in ccxt_config
 
 
 def test_openapi_contains_public_routes():
@@ -125,4 +135,3 @@ def test_collector_table_names_exist_in_canonical_schema():
         source = (project_root / "ingestion/cex" / filename).read_text()
         assert f"table_name = '{table_name}'" in source
         assert f"CREATE TABLE IF NOT EXISTS default.{table_name}" in schema
-

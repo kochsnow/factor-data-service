@@ -37,13 +37,16 @@ services:
       DATA_SERVICE_LOG_LEVEL: ${DATA_SERVICE_LOG_LEVEL:-INFO}
       CEX_ENABLE_RATE_LIMIT: ${CEX_ENABLE_RATE_LIMIT:-true}
       CEX_TIMEOUT_MS: ${CEX_TIMEOUT_MS:-30000}
+      CEX_HTTPS_PROXY: ${CEX_HTTPS_PROXY:-}
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:18000:8000"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
       interval: 10s
       timeout: 5s
       retries: 10
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
 volumes:
   clickhouse_data:
