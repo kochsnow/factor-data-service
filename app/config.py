@@ -1,16 +1,22 @@
 import os
 from typing import Any, Dict, Optional
 
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", case_sensitive=True)
+
     APP_NAME: str = "data-service"
     API_PREFIX: str = os.getenv("DATA_SERVICE_API_PREFIX", "/api/v1")
+    API_V2_PREFIX: str = os.getenv("DATA_SERVICE_API_V2_PREFIX", "/api/v2")
 
     DEFAULT_EXCHANGE: str = os.getenv("DATA_SERVICE_DEFAULT_EXCHANGE", "binance")
     DEFAULT_TIMEFRAME: str = os.getenv("DATA_SERVICE_DEFAULT_TIMEFRAME", "1h")
     DEFAULT_DAYS_BACK: int = int(os.getenv("DATA_SERVICE_DEFAULT_DAYS_BACK", "7"))
+    FRESHNESS_MAX_INTERVALS: int = max(
+        1, int(os.getenv("DATA_SERVICE_FRESHNESS_MAX_INTERVALS", "2"))
+    )
 
     LOG_LEVEL: str = os.getenv("DATA_SERVICE_LOG_LEVEL", "INFO")
 
@@ -27,11 +33,6 @@ class Settings(BaseSettings):
     }
     CEX_TIMEOUT_MS: int = int(os.getenv("CEX_TIMEOUT_MS", "30000"))
 
-    class Config:
-        env_file = ".env"
-        case_sensitive = True
-
-
 settings = Settings()
 
 
@@ -42,6 +43,7 @@ def get_clickhouse_config() -> Dict[str, Any]:
         "clickhouse_user": settings.CLICKHOUSE_USER,
         "clickhouse_password": settings.CLICKHOUSE_PASSWORD,
         "clickhouse_database": settings.CLICKHOUSE_DATABASE,
+        "freshness_max_intervals": settings.FRESHNESS_MAX_INTERVALS,
     }
 
 

@@ -1,32 +1,38 @@
-# Release artifacts v0.1.0
+# Release artifacts v0.2.0
 
-This file is the closure manifest for the first open-source release.
+This file is the closure manifest for the v0.2 receipt and freshness release.
 
 ## Closure chain
 
 | Stage | Artifact | Contract |
 | --- | --- | --- |
-| Input | `app/routers/*.py` | Validated Pydantic request models and stable response shapes |
+| Input | `app/routers/ohlcv_v2.py` | Validated request and structured receipt contract |
 | Orchestration | `app/main.py`, `app/config.py` | Router registration and collector construction |
-| Acquisition | `ingestion/cex/*_collector.py` | CCXT fetch for one symbol/request |
-| Persistence | Collector `store_*` methods | Two-dimensional rows with explicit ClickHouse columns |
+| Acquisition | `ingestion/cex/ohlcv_collector.py` | Timeframe-aware CCXT pagination and UTC event times |
+| Acceptance | `OHLCVCollectionReceipt` | Freshness, row counts, duplicate counts, and duration |
+| Persistence | `_existing_timestamps`, `store_ohlcv_to_clickhouse` | Existing-key filtering and explicit ClickHouse insert |
 | Storage | `clickhouse/initdb/01_market_tables.sql` | Four canonical ODS tables |
-| Verification | `tests/test_api_contract.py`, `scripts/smoke.sh` | Offline contract checks and opt-in API-to-DB smoke checks |
-| Reproduction | `Dockerfile`, `compose.yaml`, `.env.example` | Self-contained local runtime |
+| Verification | `tests/`, `scripts/integration-check.sh` | Offline contracts plus deterministic real-ClickHouse closure |
+| Reproduction | `Dockerfile`, `compose*.yaml`, `.env.example` | Self-contained local and CI runtimes |
 | Governance | `LICENSE`, `SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md` | Public collaboration and release boundary |
 
 ## Included claims
 
-- Four public collection routes are implemented.
+- All v0.1 routes remain implemented and the v0.2 OHLCV receipt route is added.
 - Each route reaches a concrete Collector and a concrete ClickHouse table.
-- The original owner validated the four data paths in the development environment.
-- Extracted source matches the validated monorepo source at release preparation time.
-- The extraction passed 9 offline contract tests, static Compose parsing, source-parity checks, and an obvious-secret-pattern scan on 2026-08-09.
+- v0.2 reports fetched, written, and skipped duplicate keys plus freshness evidence.
+- On 2026-08-26, 17 offline tests passed.
+- On 2026-08-26, deterministic integration wrote 24 rows on the first request,
+  wrote 0 on the repeat request, reported 24 duplicates, and retained 24 distinct
+  ClickHouse keys.
 
 ## Excluded claims
 
 - Production readiness, profitability, low-latency operation, or uninterrupted ingestion.
 - Validation of every CCXT exchange, symbol, or timeframe.
+- A successful live Binance request in the deterministic CI run.
+- Transactional exclusion of concurrent writers; current deduplication is
+  application-level check-before-insert.
 - Factor correctness, strategy correctness, backtest correctness, or live-trading safety.
 - Agent autonomy or an end-to-end trading loop.
 

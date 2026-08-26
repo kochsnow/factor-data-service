@@ -1,6 +1,6 @@
-# Data Service 闭环工程规范与验证基线（v3.0）
+# Data Service 闭环工程规范与验证基线（v3.1）
 
-本文定义 `data-service` 第一版可开源垂直闭环的事实边界、接口契约、存储契约和验证证据。它替代旧版规范中与真实实现不一致的表名和字段描述。
+本文定义 `data-service` v0.2 可开源垂直闭环的事实边界、接口契约、存储契约和验证证据。它替代旧版规范中与真实实现不一致的表名和字段描述。
 
 ## 1. 发布结论
 
@@ -21,12 +21,18 @@ HTTP request
 open-source/factor-data-service/
 ```
 
+2026-08-26 的 v0.2 验证新增了确定性的真实 ClickHouse 闭环：测试仅把
+CCXT 交易所响应替换为本地固定数据，FastAPI、生产 OHLCV Collector、查重
+查询、写入逻辑和 ClickHouse 24.3 均使用真实实现。第一次请求写入 24 行，
+第二次相同请求写入 0 行并报告 24 个重复键，库中最终保持 24 个唯一键。
+
 ## 2. 已验证范围
 
 | 能力 | HTTP 入口 | Collector | ClickHouse 表 | 状态 |
 | --- | --- | --- | --- | --- |
 | 健康检查 | `GET /health` | 无 | 无 | 已验证 |
 | OHLCV | `POST /api/v1/data/collect/ohlcv` | `OHLCVCollector` | `ods_market_klines` | 已验证 |
+| OHLCV receipt | `POST /api/v2/data/collect/ohlcv` | `OHLCVCollector` | `ods_market_klines` | 确定性集成已验证 |
 | Ticker | `POST /api/v1/data/collect/ticker` | `TickerCollector` | `ods_market_tickers` | 已验证 |
 | Order book | `POST /api/v1/data/collect/orderbook` | `OrderBookCollector` | `ods_market_orderbooks` | 已验证 |
 | Derivatives | `POST /api/v1/data/collect/derivatives` | `DerivativesCollector` | `ods_market_derivatives` | 已验证 |
@@ -44,6 +50,13 @@ open-source/factor-data-service/
 
 因此 v0.1.0 是“市场数据采集与落库闭环”，不是“完整量化交易闭环”。
 
+### 3.1 v0.2.0 增量范围
+
+v0.2.0 只增强 OHLCV 路径：增加结构化采集回执、新鲜度判定、基于
+`symbol + timeframe + exchange + ts` 的重复键过滤，以及确定性集成验证。
+Ticker、Order book、Derivatives 仍保持 v0.1 契约；Airflow 消费 v2 回执属于
+后续 `factor-airflow v0.3` 范围。
+
 ## 4. 运行契约
 
 ### 4.1 环境变量
@@ -58,6 +71,7 @@ open-source/factor-data-service/
 | `DATA_SERVICE_DEFAULT_EXCHANGE` | `binance` | 默认 CCXT exchange id |
 | `DATA_SERVICE_DEFAULT_TIMEFRAME` | `1h` | OHLCV 默认粒度 |
 | `DATA_SERVICE_DEFAULT_DAYS_BACK` | `7` | OHLCV 默认回看天数 |
+| `DATA_SERVICE_FRESHNESS_MAX_INTERVALS` | `2` | 允许最新 K 线落后多少个 timeframe |
 | `CEX_ENABLE_RATE_LIMIT` | `true` | 开启 CCXT 内置限速 |
 | `CEX_TIMEOUT_MS` | `30000` | 交易所请求超时 |
 
@@ -108,6 +122,24 @@ curl -X POST http://localhost:8000/api/v1/data/collect/derivatives \
 ```
 
 四个采集端点成功时均返回 `ok: true`，同时回显核心请求参数；Collector 内部失败会返回 `ok: false`，未捕获异常会映射为 HTTP 500。
+
+v0.2 OHLCV 回执：
+
+```bash
+curl -X POST http://localhost:8000/api/v2/data/collect/ohlcv \
+  -H 'Content-Type: application/json' \
+  -d '{"symbol":"BTC/USDT","timeframe":"1h","days_back":1,"exchange":"binance"}'
+```
+
+回执的关键语义：
+
+- `ok`：抓取、查重和必要写入均完成。
+- `accepted`：`ok=true` 且最新事件时间未超过新鲜度阈值。
+- `rows_fetched`：交易所返回的有效 K 线数量，包含重复业务键。
+- `rows_written`：本次实际提交给 ClickHouse 的新键数量。
+- `duplicate_keys`：批内重复键与数据库已存在键的合计跳过数。
+- 重复请求可以返回 `accepted=true, rows_written=0`，这是幂等成功而非失败。
+- 上游异常对外统一映射为 HTTP 502，不回显原始异常或可能含密钥的 URL。
 
 ## 5. 存储契约
 
@@ -177,13 +209,14 @@ LIMIT 5;
 ## 8. 已知限制
 
 - HTTP API 当前无认证；Compose 只绑定 `127.0.0.1`，不要直接暴露公网。
-- OHLCV 分页逻辑以 1 小时 K 线估算批次数；其他 timeframe 尚未进入验证矩阵。
-- Collector 使用 naive `datetime`；容器环境应保持 UTC，跨时区部署需先补充显式 UTC 规范化测试。
+- OHLCV 分页步长已按 timeframe 计算，但确定性集成矩阵目前只覆盖 `1h`。
+- OHLCV 事件时间按 UTC 处理；ClickHouse `DateTime` 列写入时按驱动要求移除时区信息。
 - Collector 为同步实现，请求期间会占用 FastAPI worker。
 - 多个批量函数调用了未 `await` 的 `asyncio.sleep`；v0.1.0 公共 HTTP API 不调用这些批量函数。
 - 交易所字段可为 `null`，部分 Collector 会回退为 `0.0`；下游必须区分“真实零值”和“缺失回退”。
-- 当前返回值只说明 Collector 是否报告成功，不返回实际写入行数或数据库 commit id。
-- `Settings` 仍使用 Pydantic v2 已弃用的 class-based `Config`，升级 Pydantic v3 前需要迁移。
+- v2 返回实际写入行数，但 ClickHouse 驱动不提供数据库 commit id。
+- 重复键过滤是“查后写”的应用层保护；并发写入同一业务键仍可能竞争，生产级
+  强一致需要表引擎或协调机制进一步保证。
 
 ## 9. 开源安全边界
 

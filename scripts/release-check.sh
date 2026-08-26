@@ -17,4 +17,4 @@ fi
 
 pytest
 docker compose config --quiet
-
+docker compose -f compose.integration.yaml config --quiet

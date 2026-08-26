@@ -1,0 +1,47 @@
+name: factor-data-service-integration
+
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.3
+    environment:
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: integration-password
+      CLICKHOUSE_DB: default
+    ports:
+      - "127.0.0.1:18123:8123"
+    volumes:
+      - ./clickhouse/initdb:/docker-entrypoint-initdb.d:ro
+    tmpfs:
+      - /var/lib/clickhouse
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - clickhouse-client --user=default --password=integration-password --query 'SELECT 1'
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  data-service:
+    build: .
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    environment:
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: 8123
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: integration-password
+      CLICKHOUSE_DATABASE: default
+      DATA_SERVICE_DEFAULT_EXCHANGE: binance
+      DATA_SERVICE_DEFAULT_TIMEFRAME: 1h
+      DATA_SERVICE_DEFAULT_DAYS_BACK: 1
+      DATA_SERVICE_FRESHNESS_MAX_INTERVALS: 2
+    ports:
+      - "127.0.0.1:18000:8000"
+    volumes:
+      - ./tests/integration/fakes/ccxt.py:/app/ccxt.py:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 2s
+      timeout: 5s
+      retries: 30

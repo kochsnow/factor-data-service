@@ -1,203 +1,309 @@
 #!/usr/bin/env python3
-"""
-OHLCV Data Collector using CCXT
-Specialized collector for OHLCV (candlestick) data from centralized exchanges
-"""
+"""Collect OHLCV candles and persist new keys to ClickHouse."""
 
-import asyncio
+from __future__ import annotations
+
 import logging
-from datetime import datetime, timedelta
-from typing import Dict, List, Optional
-
-import ccxt
-import pandas as pd
-from clickhouse_connect import get_client
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
+from uuid import uuid4
 
 logger = logging.getLogger(__name__)
+UTC = timezone.utc
+
+_TABLE_NAME = "ods_market_klines"
+_COLUMN_NAMES = [
+    "ts",
+    "symbol",
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume",
+    "exchange",
+    "timeframe",
+    "ingest_ts",
+]
+
+
+@dataclass(frozen=True)
+class OHLCVCollectionReceipt:
+    """Auditable outcome returned by the v0.2 collection path."""
+
+    collection_id: str
+    ok: bool
+    accepted: bool
+    symbol: str
+    timeframe: str
+    exchange: str
+    requested_days_back: int
+    rows_fetched: int
+    rows_written: int
+    duplicate_keys: int
+    first_event_time: Optional[datetime]
+    last_event_time: Optional[datetime]
+    fresh: bool
+    freshness_lag_seconds: Optional[int]
+    freshness_threshold_seconds: int
+    duration_ms: int
 
 
 class OHLCVCollector:
-    """
-    OHLCV data collector using CCXT
-    Collects candlestick data for technical analysis factors
-    """
-    
+    """Collect centralized-exchange candles and store previously unseen keys."""
+
     def __init__(self, exchange_name: str = "binance", config: Optional[Dict] = None):
-        """
-        Initialize OHLCV collector
-        
-        Args:
-            exchange_name: Exchange name (binance, okx, bybit, etc.)
-            config: Additional configuration for exchange
-        """
+        import ccxt
+        from clickhouse_connect import get_client
+
         self.exchange_name = exchange_name.lower()
         self.config = config or {}
-        
-        # Initialize exchange
         self.exchange = getattr(ccxt, self.exchange_name)(self.config)
         self.exchange.load_markets()
-        
-        # ClickHouse client
         self.ch_client = get_client(
-            host=self.config.get('clickhouse_host', 'localhost'),
-            port=self.config.get('clickhouse_port', 8123),
-            username=self.config.get('clickhouse_user', 'default'),
-            password=self.config.get('clickhouse_password', ''),
-            database=self.config.get('clickhouse_database', 'default')
+            host=self.config.get("clickhouse_host", "localhost"),
+            port=self.config.get("clickhouse_port", 8123),
+            username=self.config.get("clickhouse_user", "default"),
+            password=self.config.get("clickhouse_password", ""),
+            database=self.config.get("clickhouse_database", "default"),
         )
-        
-        logger.info(f"Initialized OHLCV collector for {self.exchange_name}")
-    
-    def fetch_ohlcv(self, symbol: str, timeframe: str = '1h', limit: int = 1000, 
-                    since: Optional[int] = None) -> List[List]:
-        """
-        Fetch OHLCV data for a symbol
-        
-        Args:
-            symbol: Trading pair (e.g., 'BTC/USDT')
-            timeframe: Timeframe (1m, 5m, 15m, 1h, 4h, 1d)
-            limit: Number of candles to fetch
-            since: Timestamp in milliseconds for start time
-            
-        Returns:
-            List of OHLCV candles: [[timestamp, open, high, low, close, volume], ...]
-        """
-        try:
-            ohlcv = self.exchange.fetch_ohlcv(symbol, timeframe, since, limit)
-            logger.debug(f"Fetched {len(ohlcv)} OHLCV candles for {symbol} {timeframe}")
-            return ohlcv
-        except Exception as e:
-            logger.error(f"Failed to fetch OHLCV for {symbol} {timeframe}: {e}")
-            raise
-    
-    def fetch_historical_ohlcv(self, symbol: str, timeframe: str = '1h', 
-                              days_back: int = 30) -> List[List]:
-        """
-        Fetch historical OHLCV data for multiple days
-        
-        Args:
-            symbol: Trading pair
-            timeframe: Timeframe
-            days_back: Number of days to fetch
-            
-        Returns:
-            List of OHLCV candles
-        """
-        try:
-            since = int((datetime.now() - timedelta(days=days_back)).timestamp() * 1000)
-            all_candles = []
-            
-            # Fetch in batches to handle API limits
-            limit = 1000
-            remaining_days = days_back
-            
-            while remaining_days > 0:
-                batch_limit = min(limit, remaining_days * 24)  # 24 candles per day for 1h
-                candles = self.fetch_ohlcv(symbol, timeframe, batch_limit, since)
-                
-                if not candles:
-                    break
-                    
-                all_candles.extend(candles)
-                remaining_days -= len(candles) // 24  # Approximate days processed
-                
-                # Update since to last candle timestamp
-                since = candles[-1][0] + 3600000  # 1 hour in milliseconds
-                
-                # Rate limiting
-                if remaining_days > 0:
-                    asyncio.sleep(0.1)
-            
-            logger.info(f"Fetched total {len(all_candles)} historical OHLCV candles for {symbol}")
-            return all_candles
-            
-        except Exception as e:
-            logger.error(f"Failed to fetch historical OHLCV for {symbol}: {e}")
-            raise
-    
-    def store_ohlcv_to_clickhouse(self, symbol: str, timeframe: str, ohlcv_data: List[List]) -> bool:
-        """
-        Store OHLCV data to ClickHouse
-        """
-        try:
-            # 1. 严格按照 SQL Schema 的顺序定义列名
-            column_names =[
-                'ts', 'symbol', 'open', 'high', 'low', 'close', 
-                'volume', 'exchange', 'timeframe', 'ingest_ts'
-            ]
-            
-            # 2. 准备二维数组 (List of Lists/Tuples)，这是 clickhouse-connect 唯一支持的格式
-            rows =[]
-            for candle in ohlcv_data:
-                timestamp, open_price, high_price, low_price, close_price, volume = candle
-                
-                row =[
-                    datetime.fromtimestamp(timestamp / 1000),  # ts
-                    symbol.replace('/', ''),                   # symbol
-                    float(open_price),                         # open
-                    float(high_price),                         # high
-                    float(low_price),                          # low
-                    float(close_price),                        # close
-                    float(volume),                             # volume
-                    self.exchange_name,                        # exchange
-                    timeframe,                                 # timeframe
-                    datetime.now()                             # ingest_ts
+        self.freshness_max_intervals = max(
+            1, int(self.config.get("freshness_max_intervals", 2))
+        )
+        logger.info("Initialized OHLCV collector for %s", self.exchange_name)
+
+    def _timeframe_seconds(self, timeframe: str) -> int:
+        seconds = int(self.exchange.parse_timeframe(timeframe))
+        if seconds <= 0:
+            raise ValueError(f"invalid timeframe: {timeframe}")
+        return seconds
+
+    def fetch_ohlcv(
+        self,
+        symbol: str,
+        timeframe: str = "1h",
+        limit: int = 1000,
+        since: Optional[int] = None,
+    ) -> List[List]:
+        candles = self.exchange.fetch_ohlcv(symbol, timeframe, since, limit)
+        logger.debug(
+            "Fetched %d OHLCV candles for %s %s", len(candles), symbol, timeframe
+        )
+        return candles
+
+    def fetch_historical_ohlcv(
+        self, symbol: str, timeframe: str = "1h", days_back: int = 30
+    ) -> List[List]:
+        """Fetch pages using the requested timeframe instead of 1h assumptions."""
+
+        timeframe_ms = self._timeframe_seconds(timeframe) * 1000
+        end_ms = int(datetime.now(UTC).timestamp() * 1000)
+        since_ms = int(
+            (datetime.now(UTC) - timedelta(days=days_back)).timestamp() * 1000
+        )
+        all_candles: List[List] = []
+        limit = 1000
+
+        while since_ms <= end_ms:
+            candles = self.fetch_ohlcv(symbol, timeframe, limit, since_ms)
+            if not candles:
+                break
+
+            valid_candles = [candle for candle in candles if len(candle) >= 6]
+            if not valid_candles:
+                break
+            all_candles.extend(valid_candles)
+
+            last_timestamp = max(int(candle[0]) for candle in valid_candles)
+            next_since_ms = last_timestamp + timeframe_ms
+            if next_since_ms <= since_ms or next_since_ms > end_ms:
+                break
+            since_ms = next_since_ms
+
+            if len(candles) < limit:
+                break
+            rate_limit_ms = max(0, int(getattr(self.exchange, "rateLimit", 0)))
+            if rate_limit_ms:
+                time.sleep(min(rate_limit_ms / 1000, 1.0))
+
+        logger.info(
+            "Fetched total %d historical OHLCV candles for %s",
+            len(all_candles),
+            symbol,
+        )
+        return all_candles
+
+    @staticmethod
+    def _deduplicate_fetched_candles(
+        candles: Iterable[Sequence[Any]],
+    ) -> tuple[List[List], int]:
+        unique_by_timestamp: Dict[int, List] = {}
+        duplicate_keys = 0
+        for candle in candles:
+            timestamp_ms = int(candle[0])
+            if timestamp_ms in unique_by_timestamp:
+                duplicate_keys += 1
+                continue
+            unique_by_timestamp[timestamp_ms] = list(candle[:6])
+        unique_candles = [
+            unique_by_timestamp[key] for key in sorted(unique_by_timestamp)
+        ]
+        return unique_candles, duplicate_keys
+
+    def _existing_timestamps(
+        self,
+        symbol: str,
+        timeframe: str,
+        first_timestamp_ms: int,
+        last_timestamp_ms: int,
+    ) -> Set[int]:
+        result = self.ch_client.query(
+            f"""
+            SELECT toUnixTimestamp(ts)
+            FROM {_TABLE_NAME}
+            WHERE symbol = {{symbol:String}}
+              AND timeframe = {{timeframe:String}}
+              AND exchange = {{exchange:String}}
+              AND ts >= fromUnixTimestamp({{first_second:UInt64}})
+              AND ts <= fromUnixTimestamp({{last_second:UInt64}})
+            """,
+            parameters={
+                "symbol": symbol.replace("/", ""),
+                "timeframe": timeframe,
+                "exchange": self.exchange_name,
+                "first_second": first_timestamp_ms // 1000,
+                "last_second": last_timestamp_ms // 1000,
+            },
+        )
+        return {int(row[0]) * 1000 for row in result.result_rows}
+
+    def store_ohlcv_to_clickhouse(
+        self, symbol: str, timeframe: str, ohlcv_data: Sequence[Sequence[Any]]
+    ) -> int:
+        """Insert candles and return the number of rows acknowledged for insert."""
+
+        ingest_time = datetime.now(UTC).replace(tzinfo=None)
+        rows = []
+        for candle in ohlcv_data:
+            timestamp, open_price, high_price, low_price, close_price, volume = candle[:6]
+            rows.append(
+                [
+                    datetime.fromtimestamp(int(timestamp) / 1000, tz=UTC).replace(
+                        tzinfo=None
+                    ),
+                    symbol.replace("/", ""),
+                    float(open_price),
+                    float(high_price),
+                    float(low_price),
+                    float(close_price),
+                    float(volume),
+                    self.exchange_name,
+                    timeframe,
+                    ingest_time,
                 ]
-                rows.append(row)
-            
-            # 3. 显式指定 column_names 进行插入
-            table_name = 'ods_market_klines'
-            self.ch_client.insert(table_name, rows, column_names=column_names)
-            
-            logger.info(f"Stored {len(rows)} OHLCV records to ClickHouse for {symbol} {timeframe}")
-            return True
-            
-        except Exception as e:
-            logger.error(f"Failed to store OHLCV to ClickHouse: {e}")
-            return False
-    def collect_and_store_ohlcv(self, symbol: str, timeframe: str = '1h', 
-                               days_back: int = 7) -> bool:
-        """
-        Collect and store OHLCV data
-        
-        Args:
-            symbol: Trading pair
-            timeframe: Timeframe
-            days_back: Number of days to collect
-            
-        Returns:
-            True if successful, False otherwise
-        """
+            )
+
+        if rows:
+            self.ch_client.insert(_TABLE_NAME, rows, column_names=_COLUMN_NAMES)
+        logger.info(
+            "Stored %d new OHLCV records for %s %s", len(rows), symbol, timeframe
+        )
+        return len(rows)
+
+    def collect_and_store_ohlcv_with_receipt(
+        self, symbol: str, timeframe: str = "1h", days_back: int = 7
+    ) -> OHLCVCollectionReceipt:
+        """Collect, idempotently insert, and return a v0.2 acceptance receipt."""
+
+        started_ns = time.monotonic_ns()
+        collection_id = str(uuid4())
+        timeframe_seconds = self._timeframe_seconds(timeframe)
+        freshness_threshold_seconds = (
+            timeframe_seconds * self.freshness_max_intervals
+        )
+        fetched = self.fetch_historical_ohlcv(symbol, timeframe, days_back)
+        unique_candles, duplicate_keys = self._deduplicate_fetched_candles(fetched)
+
+        if not unique_candles:
+            return OHLCVCollectionReceipt(
+                collection_id=collection_id,
+                ok=False,
+                accepted=False,
+                symbol=symbol,
+                timeframe=timeframe,
+                exchange=self.exchange_name,
+                requested_days_back=days_back,
+                rows_fetched=0,
+                rows_written=0,
+                duplicate_keys=duplicate_keys,
+                first_event_time=None,
+                last_event_time=None,
+                fresh=False,
+                freshness_lag_seconds=None,
+                freshness_threshold_seconds=freshness_threshold_seconds,
+                duration_ms=(time.monotonic_ns() - started_ns) // 1_000_000,
+            )
+
+        first_timestamp_ms = int(unique_candles[0][0])
+        last_timestamp_ms = int(unique_candles[-1][0])
+        existing_timestamps = self._existing_timestamps(
+            symbol,
+            timeframe,
+            first_timestamp_ms,
+            last_timestamp_ms,
+        )
+        new_candles = [
+            candle
+            for candle in unique_candles
+            if int(candle[0]) not in existing_timestamps
+        ]
+        duplicate_keys += len(unique_candles) - len(new_candles)
+        rows_written = self.store_ohlcv_to_clickhouse(
+            symbol, timeframe, new_candles
+        )
+
+        first_event_time = datetime.fromtimestamp(
+            first_timestamp_ms / 1000, tz=UTC
+        )
+        last_event_time = datetime.fromtimestamp(last_timestamp_ms / 1000, tz=UTC)
+        freshness_lag_seconds = max(
+            0, int((datetime.now(UTC) - last_event_time).total_seconds())
+        )
+        fresh = freshness_lag_seconds <= freshness_threshold_seconds
+
+        return OHLCVCollectionReceipt(
+            collection_id=collection_id,
+            ok=True,
+            accepted=fresh,
+            symbol=symbol,
+            timeframe=timeframe,
+            exchange=self.exchange_name,
+            requested_days_back=days_back,
+            rows_fetched=len(fetched),
+            rows_written=rows_written,
+            duplicate_keys=duplicate_keys,
+            first_event_time=first_event_time,
+            last_event_time=last_event_time,
+            fresh=fresh,
+            freshness_lag_seconds=freshness_lag_seconds,
+            freshness_threshold_seconds=freshness_threshold_seconds,
+            duration_ms=(time.monotonic_ns() - started_ns) // 1_000_000,
+        )
+
+    def collect_and_store_ohlcv(
+        self, symbol: str, timeframe: str = "1h", days_back: int = 7
+    ) -> bool:
+        """Keep the v0.1 boolean contract while using the v0.2 implementation."""
+
         try:
-            # Fetch OHLCV data
-            ohlcv_data = self.fetch_historical_ohlcv(symbol, timeframe, days_back)
-            
-            if not ohlcv_data:
-                logger.warning(f"No OHLCV data fetched for {symbol} {timeframe}")
-                return False
-            
-            # Store to ClickHouse
-            success = self.store_ohlcv_to_clickhouse(symbol, timeframe, ohlcv_data)
-            
-            if success:
-                logger.info(f"Successfully collected and stored OHLCV data for {symbol} {timeframe}")
-            
-            return success
-            
-        except Exception as e:
-            logger.error(f"Failed to collect and store OHLCV for {symbol}: {e}")
+            return self.collect_and_store_ohlcv_with_receipt(
+                symbol, timeframe, days_back
+            ).ok
+        except Exception as exc:
+            logger.error(
+                "Failed to collect and store OHLCV for %s (%s)",
+                symbol,
+                type(exc).__name__,
+            )
             return False
-
-
-# Example usage
-if __name__ == "__main__":
-    # Initialize collector
-    collector = OHLCVCollector("binance")
-    
-    # Collect OHLCV data for BTC/USDT
-    success = collector.collect_and_store_ohlcv("BTC/USDT", "1h", days_back=7)
-    
-    if success:
-        print("OHLCV data collection completed successfully")
-    else:
-        print("OHLCV data collection failed")
